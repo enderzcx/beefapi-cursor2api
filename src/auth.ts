@@ -12,6 +12,7 @@
  * token as the bearer, which returns a fresh pair; refreshed pairs are written back
  * to the same file atomically with 0600.
  */
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { h2Request } from "./cursor/h2.js";
 
@@ -35,12 +36,14 @@ export class AccountPool {
   private accounts: Account[] = [];
   private cursor = 0;
   private mtimeMs = 0;
+  private readonly refreshFlights = new Map<string, Promise<Account>>();
 
   constructor(
     private readonly file: string,
     private readonly log: (msg: string) => void,
     /** Same SOCKS5 egress as the RPC calls, so refreshes leave from the same exit. */
     private readonly proxyUrl?: string | undefined,
+    private readonly refresh: typeof exchangeRefreshToken = exchangeRefreshToken,
   ) {
     this.reload();
   }
@@ -109,9 +112,22 @@ export class AccountPool {
     if (expiry && expiry - Date.now() > REFRESH_SKEW_MS) return account;
     // Without a refresh token there is nothing to do; let the request run and
     // surface the real upstream error rather than guessing here.
-    if (!account.refreshToken) return account;
+    const refreshToken = account.refreshToken;
+    if (!refreshToken) return account;
+    const existing = this.refreshFlights.get(account.label);
+    if (existing) return existing;
+    const flight = this.refreshAccount(account, refreshToken).finally(() => {
+      if (this.refreshFlights.get(account.label) === flight) {
+        this.refreshFlights.delete(account.label);
+      }
+    });
+    this.refreshFlights.set(account.label, flight);
+    return flight;
+  }
+
+  private async refreshAccount(account: Account, refreshToken: string): Promise<Account> {
     try {
-      const refreshed = await exchangeRefreshToken(account.refreshToken, this.proxyUrl);
+      const refreshed = await this.refresh(refreshToken, this.proxyUrl);
       account.accessToken = refreshed.accessToken;
       if (refreshed.refreshToken) account.refreshToken = refreshed.refreshToken;
       account.expiresAt = new Date(
@@ -126,7 +142,7 @@ export class AccountPool {
   }
 
   private persist(): void {
-    const tmp = `${this.file}.tmp`;
+    const tmp = `${this.file}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(this.accounts, null, 2)}\n`, { mode: 0o600 });
     renameSync(tmp, this.file);
     this.mtimeMs = statSync(this.file).mtimeMs;

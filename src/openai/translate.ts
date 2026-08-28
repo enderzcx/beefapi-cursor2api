@@ -34,20 +34,10 @@ export interface OpenAIChatRequest {
 
 export interface TurnInput {
   rootMessages: unknown[];
+  systemRules: string[];
   userText: string;
   tools: McpToolDefinition[];
 }
-
-/**
- * Cursor's API accepts no client system role, so a caller's `system` message is
- * delivered as the opening exchange of the conversation. It is labelled for what it
- * is — configuration from the operator of this gateway — rather than dressed up to
- * look like a platform system prompt. The model may still decline parts of it; that
- * is passed back to the caller as-is.
- */
-const SYSTEM_LEAD_IN =
-  "Configuration for this session, set by the operator of this API gateway:";
-const SYSTEM_ACK = "Understood. I will follow that configuration for the rest of this conversation.";
 
 export function textOf(content: OpenAIMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -63,6 +53,7 @@ export function textOf(content: OpenAIMessage["content"]): string {
 export function buildTurnInput(body: OpenAIChatRequest, config: Config): TurnInput {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const rootMessages: unknown[] = [];
+  const systemRules: string[] = [];
 
   // The active user message is the trailing user turn, if the caller ended on one.
   // Mid-agent-loop requests end on a tool result and get a resume action instead.
@@ -84,15 +75,7 @@ export function buildTurnInput(body: OpenAIChatRequest, config: Config): TurnInp
     if (msg.role === "system" || msg.role === "developer") {
       const text = textOf(msg.content);
       if (!text) continue;
-      if (config.systemAsHistory) {
-        rootMessages.push({
-          role: "user",
-          content: [{ type: "text", text: `${SYSTEM_LEAD_IN}\n\n${text}` }],
-        });
-        rootMessages.push({ role: "assistant", content: [{ type: "text", text: SYSTEM_ACK }] });
-      } else {
-        rootMessages.push({ role: "system", content: text });
-      }
+      systemRules.push(text);
       continue;
     }
 
@@ -147,7 +130,7 @@ export function buildTurnInput(body: OpenAIChatRequest, config: Config): TurnInp
         ? config.continuationPrompt
         : "";
 
-  return { rootMessages, userText, tools: buildTools(body.tools) };
+  return { rootMessages, systemRules, userText, tools: buildTools(body.tools) };
 }
 
 function parseArgs(raw: string | undefined): unknown {
