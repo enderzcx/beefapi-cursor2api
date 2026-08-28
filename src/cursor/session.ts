@@ -44,6 +44,8 @@ export interface RunTurnOptions {
   model: string;
   /** History entries (oldest first, excluding the active user message). */
   rootMessages: unknown[];
+  /** Ordered system/developer instructions exposed as global Cursor rules. */
+  systemRules: string[];
   /** The active user message text. */
   userText: string;
   tools: McpToolDefinition[];
@@ -127,6 +129,7 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<TurnEvent> 
   const queue: TurnEvent[] = [];
   let notify: (() => void) | null = null;
   let ended = false;
+  let turnEndedSeen = false;
   const push = (ev: TurnEvent): void => {
     queue.push(ev);
     const n = notify;
@@ -201,7 +204,9 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<TurnEvent> 
     } catch {
       if (trailer.trim()) return { type: "done", reason: "error", error: trailer.slice(0, 500) };
     }
-    return { type: "done", reason: "stop" };
+    return turnEndedSeen
+      ? { type: "done", reason: "stop" }
+      : { type: "done", reason: "error", error: "stream ended before turnEnded" };
   }
 
   function handle(msg: Record<string, any>): void {
@@ -230,7 +235,12 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<TurnEvent> 
             requestContextResult: {
               success: {
                 requestContext: {
-                  rules: [],
+                  rules: opts.systemRules.map((content, index) => ({
+                    fullPath: `/beefapi/instructions/${index + 1}.mdc`,
+                    content,
+                    type: { global: {} },
+                    source: 2,
+                  })),
                   tools: opts.tools,
                   env: {
                     osVersion: "linux",
@@ -243,6 +253,9 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<TurnEvent> 
                   gitRepos: [],
                   projectLayouts: [],
                   mcpInstructions: [],
+                  ...(opts.systemRules.length > 0
+                    ? { cloudRule: opts.systemRules.join("\n\n") }
+                    : {}),
                 },
               },
             },
@@ -275,12 +288,18 @@ export async function* runTurn(opts: RunTurnOptions): AsyncGenerator<TurnEvent> 
         // no prompt/completion split on the wire, so report it as output only and
         // leave prompt_tokens at 0 rather than inventing a number.
         push({ type: "usage", outputTokens: finiteOrUndefined(u.tokenDelta.tokens) });
-      } else if (u.turnEnded) end({ type: "done", reason: "stop" });
+      } else if (u.turnEnded) turnEndedSeen = true;
     }
   }
 
   req.on("error", (err) => end({ type: "done", reason: "error", error: err.message }));
-  req.on("end", () => end({ type: "done", reason: "stop" }));
+  req.on("end", () =>
+    end(
+      turnEndedSeen
+        ? { type: "done", reason: "stop" }
+        : { type: "done", reason: "error", error: "stream ended before turnEnded" },
+    ),
+  );
 
   const timer = setTimeout(
     () => end({ type: "done", reason: "error", error: "upstream timeout" }),

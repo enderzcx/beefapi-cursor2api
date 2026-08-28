@@ -102,6 +102,7 @@ async function chatCompletions(
     token: account.accessToken,
     model,
     rootMessages: input.rootMessages,
+    systemRules: input.systemRules,
     userText: input.userText,
     tools: input.tools,
     config,
